@@ -854,79 +854,547 @@
       <pre class="line-numbers">
  
   <code id="arduinoCode" class="language-cpp">
-// Collision Warning System with Distance Sensor (HC-SR04)
-// Author: Ana Rodrigues
-// Oct 2, 2025
-// Object is farther than 50cm: Green LED lights up
-// Object is closer than 50 cm, but more than 10cm away: Yellow LED lights, buzzer plays 300Hz tone
-// Object is closer than 10cm: Red LED lights up, buzzer plays 500Hz tone
 
-//LED pins
-const int greenLED = 2;
-const int yellowLED = 3;
-const int redLED = 4;
+#include <Servo.h>       // Library to control the servo motor
+#include <LiquidCrystal.h> // Library to control the LCD display
+#include <Keypad.h>      // Library to read keypad button presses
 
-// Ultrasonic sensor pins
-const int trigPin = 9;
-const int echoPin = 10;
+// =====================================================
+// 1. LCD PIN CONFIGURATION
+// =====================================================
 
-// Passive buzzer pin
-const int buzzer = 11;
+// Define Arduino pins connected to the LCD
+const int RS  = 2;  // LCD Register Select pin
+const int E   = 3;  // LCD Enable pin
+const int DB4 = 4;  // LCD Data pin 4
+const int DB5 = 5;  // LCD Data pin 5
+const int DB6 = 6;  // LCD Data pin 6
+const int DB7 = 7;  // LCD Data pin 7
 
+// =====================================================
+// 2. SERVO MOTOR PIN CONFIGURATION
+// =====================================================
+
+// Define the Arduino pin connected to the servo motor
+const int SERVO_PIN = A0;
+
+// =====================================================
+// 3. PIR SENSOR, ALARM AND RGB LED CONFIGURATION
+// =====================================================
+
+const int PIR = A5;        // PIR motion sensor input pin
+const int ALARM = A4;      // Piezo speaker/alarm output pin
+
+const int RED_LED = A3;    // RGB LED red pin
+const int BLUE_LED = A2;   // RGB LED blue pin
+const int GREEN_LED = A1;  // RGB LED green pin
+
+// =====================================================
+// 4. SECURITY SYSTEM STATES
+// =====================================================
+
+// Define the three possible states of the security system
+const int UNARMED = 0;       // Security system is switched OFF
+const int ARMED = 1;         // Security system is activated
+const int ALARM_STATUS = 2;  // Intruder detected or alarm activated
+
+// Store the current security system state
+// Initially, the system starts in UNARMED mode
+int systemState = UNARMED;
+
+// =====================================================
+// 5. PIR MOTION SENSOR VARIABLE
+// =====================================================
+
+// Stores the value received from the PIR sensor
+// HIGH means motion detected
+// LOW means no motion detected
+int pirState;
+
+// =====================================================
+// 6. LCD OBJECT
+// =====================================================
+
+// Create an LCD object using the configured Arduino pins
+LiquidCrystal lcd(RS, E, DB4, DB5, DB6, DB7);
+
+// =====================================================
+// 7. SERVO MOTOR CONFIGURATION
+// =====================================================
+
+// Define the servo positions for locking and unlocking
+const int LOCKED_POS = 0;     // 0 degrees = door locked
+const int UNLOCKED_POS = 90;  // 90 degrees = door unlocked
+
+// Create a servo object to control the motor
+Servo servo;
+
+// =====================================================
+// 8. KEYPAD CONFIGURATION
+// =====================================================
+
+// Define the number of rows and columns in the keypad
+// This project uses a 3 x 3 keypad
+const byte ROWS = 3;
+const byte COLS = 3;
+
+// Define the numbers arranged on the keypad
+const char KEYMAP[ROWS][COLS] =
+{
+  {'1', '2', '3'},
+  {'4', '5', '6'},
+  {'7', '8', '9'}
+};
+
+// Define the correct security password
+// The user must enter 1235 to access the system
+const String CODE = "1235";
+
+// Define Arduino pins connected to keypad rows
+byte ROW_PINS[ROWS] = {13, 12, 11};
+
+// Define Arduino pins connected to keypad columns
+byte COL_PINS[COLS] = {10, 9, 8};
+
+// Create the keypad object
+// makeKeymap() connects the keypad layout to the Arduino pins
+Keypad keypad = Keypad(
+  makeKeymap(KEYMAP),
+  ROW_PINS,
+  COL_PINS,
+  ROWS,
+  COLS
+);
+
+// =====================================================
+// 9. USER INPUT AND SECURITY VARIABLES
+// =====================================================
+
+// Stores the numbers entered by the user
+// Initially, the input is empty
+String input = "";
+
+// Stores the currently pressed keypad button
+char key;
+
+// Counts the number of incorrect password attempts
+int failedAttempts = 0;
+
+// Controls which message is displayed when the alarm is active
+// false = show intruder warning
+// true = allow user to enter the disarm password
+bool disarmScreen = false;
+
+
+// =====================================================
+// 10. SETUP FUNCTION
+// =====================================================
+
+// setup() runs only once when the Arduino is powered ON
+// or reset
 void setup() {
-  pinMode(greenLED, OUTPUT);
-  pinMode(yellowLED, OUTPUT);
-  pinMode(redLED, OUTPUT);
-  pinMode(trigPin, OUTPUT);
-  pinMode(echoPin, INPUT);
-  Serial.begin(9600);
+
+  // Initialize the LCD with 16 columns and 2 rows
+  lcd.begin(16, 2);
+
+  // Connect the servo object to Arduino pin A0
+  servo.attach(SERVO_PIN);
+
+  // Configure the PIR sensor as an INPUT
+  pinMode(PIR, INPUT);
+
+  // Configure the alarm speaker as an OUTPUT
+  pinMode(ALARM, OUTPUT);
+
+  // Configure all RGB LED pins as OUTPUT
+  pinMode(RED_LED, OUTPUT);
+  pinMode(GREEN_LED, OUTPUT);
+  pinMode(BLUE_LED, OUTPUT);
+
+  // Set the LCD, servo, LED and alarm
+  // according to the initial system state
+  updateOutputs();
 }
 
+
+// =====================================================
+// 11. MAIN LOOP
+// =====================================================
+
+// loop() runs continuously while the Arduino is powered ON
 void loop() {
-  // Measure distance
-  digitalWrite(trigPin, LOW);
-  delayMicroseconds(2);
-  digitalWrite(trigPin, HIGH);
-  delayMicroseconds(10);
-  digitalWrite(trigPin, LOW);
 
-  long duration = pulseIn(echoPin, HIGH);
-  long distance = duration * 0.034 / 2;
+  // Check whether the user has pressed any keypad button
+  readKeypad();
 
-  Serial.print("Distance: ");
-  Serial.print(distance);
-  Serial.println(" cm");
-  
-  //Error in measurement:
-  if (distance <= 0)
-    return;
+  // Check whether the PIR sensor detects movement
+  readPIR();
 
-  //Too close:
-  if (distance <= 10) {
-    digitalWrite(greenLED, LOW);
-    digitalWrite(yellowLED, LOW);
-    digitalWrite(redLED, HIGH);
-    tone(buzzer, 500); // Play 500Hz tone
-    return;
-  }
-
-  //Midrange:
-  if (distance <= 30) {
-    digitalWrite(greenLED, LOW);
-    digitalWrite(yellowLED, HIGH);
-    digitalWrite(redLED, LOW);
-    tone(buzzer, 300); // Play 300Hz tone
-    return;
-  }
-
-  //Normal status:
-  digitalWrite(greenLED, HIGH);
-  digitalWrite(yellowLED, LOW);
-  digitalWrite(redLED, LOW);
-  noTone(buzzer); // stop buzzer
-
-  delay(100);
+  // Update the LCD, servo, LED and alarm
+  // according to the current system state
+  updateOutputs();
 }
+
+
+// =====================================================
+// 12. READ KEYPAD FUNCTION
+// =====================================================
+
+// This function reads the keypad input.
+// It checks the password and controls arming,
+// disarming and alarm activation.
+void readKeypad() {
+
+  // Get the currently pressed key from the keypad
+  key = keypad.getKey();
+
+  // Check whether a key has been pressed
+  // NO_KEY means no button has been pressed
+  if (key != NO_KEY) {
+
+    // If the alarm is active, allow the user
+    // to access the password entry screen
+    if (systemState == ALARM_STATUS) {
+      disarmScreen = true;
+    }
+
+    // Add the newly pressed number to the input string
+    input += key;
+
+    // Check whether the user has entered 4 digits
+    if (input.length() == 4) {
+
+      // Compare the entered password with the correct code
+      if (input == CODE) {
+
+        // Reset incorrect attempts after a correct password
+        failedAttempts = 0;
+
+        // Display CORRECT on the first LCD row
+        lcd.setCursor(6, 0);
+        lcd.print("CORRECT");
+
+        // Wait for half a second
+        delay(500);
+
+        // If the alarm is active, turn it OFF
+        // and change the system to UNARMED
+        if (systemState == ALARM_STATUS) {
+
+          alarmOff();
+          systemState = UNARMED;
+          disarmScreen = false;
+        }
+
+        // If the system is UNARMED,
+        // change it to ARMED
+        else if (systemState == UNARMED) {
+
+          systemState = ARMED;
+        }
+
+        // Otherwise, the system is ARMED.
+        // Change it to UNARMED.
+        else {
+
+          systemState = UNARMED;
+        }
+
+      }
+
+      else {
+
+        // Password is incorrect.
+        // Increase the failed attempt counter by one
+        failedAttempts++;
+
+        // Display WRONG on the LCD
+        lcd.setCursor(6, 0);
+        lcd.print("WRONG");
+
+        // Wait for half a second
+        delay(500);
+
+        // Activate the alarm after 3 incorrect attempts
+        if (failedAttempts >= 3) {
+
+          // Change the system state to ALARM
+          systemState = ALARM_STATUS;
+
+          // Display the intruder warning screen
+          disarmScreen = false;
+
+          // Turn ON the alarm speaker
+          alarmOn();
+        }
+      }
+
+      // Clear the entered password after checking it
+      // The user must enter a new password next time
+      input = "";
+    }
+  }
+}
+
+
+// =====================================================
+// 13. READ PIR MOTION SENSOR FUNCTION
+// =====================================================
+
+// This function checks whether the PIR sensor
+// detects movement while the security system is ARMED.
+void readPIR() {
+
+  // Read the digital output from the PIR sensor
+  pirState = digitalRead(PIR);
+
+  // Check two conditions:
+  // 1. The security system must be ARMED
+  // 2. The PIR sensor must detect motion (HIGH)
+  if (systemState == ARMED && pirState == HIGH) {
+
+    // Change the system state to ALARM
+    systemState = ALARM_STATUS;
+
+    // Display the intruder warning screen
+    disarmScreen = false;
+
+    // Activate the alarm speaker
+    alarmOn();
+  }
+}
+
+
+// =====================================================
+// 14. UPDATE OUTPUTS FUNCTION
+// =====================================================
+
+// This function controls all output devices.
+// It updates the LCD, servo motor, RGB LED and speaker
+// according to the current security system state.
+void updateOutputs() {
+
+  // Display the current system status on the LCD
+  showStatus();
+
+  // Check whether the system is UNARMED
+  if (systemState == UNARMED) {
+
+    // Unlock the door
+    unlockDoor();
+
+    // Turn the RGB LED GREEN
+    // Green indicates that the system is safe
+    displayColor(0, 255, 0);
+
+    // Make sure the alarm speaker is OFF
+    alarmOff();
+  }
+
+  // Check whether the system is ARMED
+  else if (systemState == ARMED) {
+
+    // Lock the door
+    lockDoor();
+
+    // Turn the RGB LED RED
+    // Red indicates that the security system is armed
+    displayColor(255, 0, 0);
+
+    // Keep the alarm speaker OFF
+    alarmOff();
+  }
+
+  // Check whether the system is in ALARM mode
+  else if (systemState == ALARM_STATUS) {
+
+    // Keep the door locked
+    lockDoor();
+
+    // Display RED light
+    displayColor(255, 0, 0);
+
+    // Wait for 50 milliseconds
+    delay(50);
+
+    // Display WHITE light by turning on all RGB colors
+    // This creates a flashing warning effect
+    displayColor(255, 255, 255);
+
+    // Wait for another 50 milliseconds
+    delay(50);
+
+    // Keep the alarm speaker ON
+    alarmOn();
+  }
+}
+
+
+// =====================================================
+// 15. DISPLAY COLOR FUNCTION
+// =====================================================
+
+// This function controls the RGB LED.
+// It accepts three values:
+// r = Red brightness
+// g = Green brightness
+// b = Blue brightness
+//
+// Each brightness value ranges from 0 to 255.
+void displayColor(int r, int g, int b) {
+
+  // Set the brightness of the RED LED
+  analogWrite(RED_LED, r);
+
+  // Set the brightness of the GREEN LED
+  analogWrite(GREEN_LED, g);
+
+  // Set the brightness of the BLUE LED
+  analogWrite(BLUE_LED, b);
+}
+
+
+// =====================================================
+// 16. LOCK DOOR FUNCTION
+// =====================================================
+
+// This function rotates the servo motor
+// to the predefined locked position (0 degrees).
+void lockDoor() {
+
+  // Move the servo to the locked position
+  servo.write(LOCKED_POS);
+}
+
+
+// =====================================================
+// 17. UNLOCK DOOR FUNCTION
+// =====================================================
+
+// This function rotates the servo motor
+// to the predefined unlocked position (90 degrees).
+void unlockDoor() {
+
+  // Move the servo to the unlocked position
+  servo.write(UNLOCKED_POS);
+}
+
+
+// =====================================================
+// 18. SHOW STATUS FUNCTION
+// =====================================================
+
+// This function displays the password input
+// and current security system status on the LCD.
+void showStatus() {
+
+  // Display the password entry screen
+  // only when the alarm is NOT active
+  if (systemState != ALARM_STATUS) {
+
+    // Set the LCD cursor to column 0, row 0
+    lcd.setCursor(0, 0);
+
+    // Display the CODE label
+    lcd.print("CODE: ");
+
+    // Clear the previous password from the LCD
+    lcd.setCursor(6, 0);
+    lcd.print("          ");
+
+    // Move the cursor back to the password position
+    lcd.setCursor(6, 0);
+
+    // Display the password entered by the user
+    lcd.print(input);
+
+    // Move the cursor to the second LCD row
+    lcd.setCursor(0, 1);
+  }
+
+  // Check the current system state
+  // and display the appropriate message
+  switch (systemState) {
+
+    // If the system is UNARMED
+    case UNARMED:
+
+      // Display that the security system is OFF
+      lcd.print("Status: UNARMED");
+      break;
+
+    // If the system is ARMED
+    case ARMED:
+
+      // Display that the security system is ON
+      lcd.print("Status: ARMED  ");
+      break;
+
+    // If the alarm is activated
+    case ALARM_STATUS:
+
+      // If the user has not started entering the password
+      if (!disarmScreen) {
+
+        // Display the security warning
+        lcd.setCursor(0, 0);
+        lcd.print("CALLING SECURITY");
+
+        // Display the intruder warning
+        lcd.setCursor(0, 1);
+        lcd.print(" ***INTRUDER*** ");
+      }
+
+      // If the user has pressed a keypad button,
+      // display the password entry screen
+      else {
+
+        // Ask the user to enter the correct password
+        lcd.setCursor(0, 0);
+        lcd.print("Enter Code To   ");
+
+        // Display the password being entered
+        lcd.setCursor(0, 1);
+        lcd.print("Disarm: ");
+        lcd.print(input);
+
+        // Clear any remaining characters from the row
+        lcd.print("        ");
+      }
+
+      break;
+  }
+
+  // Return the cursor to the password input position
+  lcd.setCursor(6, 0);
+}
+
+
+// =====================================================
+// 19. ALARM ON FUNCTION
+// =====================================================
+
+// This function activates the piezo speaker.
+// The frequency is set to 500 Hz.
+void alarmOn() {
+
+  // Generate a continuous 500 Hz tone
+  // on the ALARM pin
+  tone(ALARM, 500);
+}
+
+
+// =====================================================
+// 20. ALARM OFF FUNCTION
+// =====================================================
+
+// This function stops the piezo speaker.
+void alarmOff() {
+
+  // Stop generating the sound on the ALARM pin
+  noTone(ALARM);
+}
+
     </code>
   </pre>
 
